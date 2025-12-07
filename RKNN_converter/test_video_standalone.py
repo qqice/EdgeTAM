@@ -237,6 +237,20 @@ class StandaloneVideoInference:
         # 获取关键参数
         self.no_mem_embed = self.extras.get('no_mem_embed', torch.zeros(1, 1, 256))
         
+        # 获取物体不存在时的参数 (用于推理时的条件判断)
+        self.no_obj_ptr = self.extras.get('no_obj_ptr', None)
+        self.no_obj_embed_spatial = self.extras.get('no_obj_embed_spatial', None)
+        self.soft_no_obj_ptr = self.extras.get('soft_no_obj_ptr', False)
+        self.fixed_no_obj_ptr = self.extras.get('fixed_no_obj_ptr', False)
+        self.pred_obj_scores = self.extras.get('pred_obj_scores', True)
+        
+        if self.no_obj_ptr is not None:
+            self.no_obj_ptr = self.no_obj_ptr.cpu().numpy()
+            print(f"  no_obj_ptr shape: {self.no_obj_ptr.shape}")
+        if self.no_obj_embed_spatial is not None:
+            self.no_obj_embed_spatial = self.no_obj_embed_spatial.cpu().numpy()
+            print(f"  no_obj_embed_spatial shape: {self.no_obj_embed_spatial.shape}")
+        
         # 获取时间位置编码 maskmem_tpos_enc: [num_maskmem, 1, 1, mem_dim]
         maskmem_tpos_enc = self.extras.get('maskmem_tpos_enc', None)
         if maskmem_tpos_enc is not None:
@@ -386,9 +400,11 @@ class StandaloneVideoInference:
         
         obj_score = float(object_score_logits[0, 0])
         
-        # 关键：当 object_score_logits <= 0 时，物体不存在，返回空 mask
+        # 处理 obj_ptr 的 no_obj_ptr 混合
+        obj_ptr = self._apply_no_obj_ptr(obj_ptr, obj_score)
+        
+        # 当 object_score_logits <= 0 时，物体不存在，返回空 mask
         if obj_score <= 0:
-            # 物体不存在，返回空 mask
             empty_mask = np.zeros((orig_size[1], orig_size[0]), dtype=np.float32)
             return empty_mask, 0.0, obj_ptr, obj_score
         
@@ -440,7 +456,10 @@ class StandaloneVideoInference:
         
         obj_score = float(object_score_logits[0, 0])
         
-        # 关键：当 object_score_logits <= 0 时，物体不存在，返回空 mask
+        # 处理 obj_ptr 的 no_obj_ptr 混合
+        obj_ptr = self._apply_no_obj_ptr(obj_ptr, obj_score)
+        
+        # 当 object_score_logits <= 0 时，物体不存在，返回空 mask
         if obj_score <= 0:
             empty_mask = np.zeros((orig_size[1], orig_size[0]), dtype=np.float32)
             return empty_mask, 0.0, obj_ptr, obj_score
@@ -469,6 +488,31 @@ class StandaloneVideoInference:
         
         stability_scores = np.where(unions > 0, intersections / unions, 1.0)
         return stability_scores
+    
+    def _apply_no_obj_ptr(self, obj_ptr: np.ndarray, obj_score: float) -> np.ndarray:
+        """处理 obj_ptr 的 no_obj_ptr 混合
+        
+        原本在 decoder 导出中的逻辑，现在移到推理代码中：
+        - 当物体存在时 (obj_score > 0)：使用原始 obj_ptr
+        - 当物体不存在时：混合或替换为 no_obj_ptr
+        """
+        if self.no_obj_ptr is None:
+            return obj_ptr
+        
+        is_obj_appearing = obj_score > 0
+        
+        if self.soft_no_obj_ptr:
+            # 使用 sigmoid 软混合
+            lambda_is_obj_appearing = 1.0 / (1.0 + np.exp(-obj_score))
+        else:
+            lambda_is_obj_appearing = 1.0 if is_obj_appearing else 0.0
+        
+        if self.fixed_no_obj_ptr:
+            obj_ptr = lambda_is_obj_appearing * obj_ptr
+        
+        obj_ptr = obj_ptr + (1.0 - lambda_is_obj_appearing) * self.no_obj_ptr
+        
+        return obj_ptr
     
     def encode_memory(self, image_embed: np.ndarray, mask: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
         """编码记忆"""
