@@ -1006,6 +1006,12 @@ def set_include_point(point: Tuple[int, int]):
     allow_inference = True
 
 
+def get_inference_allowed() -> bool:
+    """获取当前的推理允许状态。"""
+    global allow_inference
+    return allow_inference
+
+
 def inference_single_frame(
     frame_bgr: np.ndarray,
     *,
