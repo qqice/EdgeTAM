@@ -18,6 +18,7 @@ import os
 import argparse
 import cv2
 from pathlib import Path
+from typing import List, Tuple
 
 from test_video_hybrid import (
     set_include_point,
@@ -37,9 +38,9 @@ def process_stream(
     decoder: str = 'onnx',
     memory_encoder: str = 'onnx',
     device: str = 'cpu',
-    set_point_frame: int = 10,
-    include_point = (966, 271),
-    reset_frame: int = 240,
+    set_point_frames: List[int] = None,
+    include_points: List[Tuple[int, int]] = None,
+    reset_frames: List[int] = None,
     save_visualization: bool = True,
     show_window: bool = True,
     window_name: str = "EdgeTAM Hybrid",
@@ -53,25 +54,38 @@ def process_stream(
     if save_visualization:
         vis_dir.mkdir(parents=True, exist_ok=True)
 
+    # 默认参数处理
+    set_point_frames = set_point_frames or [10]
+    include_points = include_points or [(966, 271)]
+    reset_frames = reset_frames or [240]
+
+    if len(set_point_frames) != len(include_points):
+        raise ValueError("set_point_frames 与 include_points 数量必须一致")
+
     reset_inference()
 
     frame_idx = 0
     try:
         last_log = 0
+        set_idx = 0
+        reset_idx = 0
         while True:
             ok, frame_bgr = cap.read()
             if not ok:
                 break
 
-            # 事件：设置 include point
-            if frame_idx == set_point_frame:
-                set_include_point(include_point)
-                print(f"[Frame {frame_idx}] 设置 include point 为 {include_point}, 开启推理")
+            # 事件：设置 include point（支持多次）
+            if set_idx < len(set_point_frames) and frame_idx == set_point_frames[set_idx]:
+                current_pt = include_points[set_idx]
+                set_include_point(current_pt)
+                print(f"[Frame {frame_idx}] 设置 include point 为 {current_pt}, 开启推理")
+                set_idx += 1
 
-            # 事件：重置
-            if frame_idx == reset_frame:
+            # 事件：重置（支持多次）
+            if reset_idx < len(reset_frames) and frame_idx == reset_frames[reset_idx]:
                 reset_inference()
                 print(f"[Frame {frame_idx}] 重置模型状态，关闭推理")
+                reset_idx += 1
 
             mask, vis = inference_single_frame(
                 frame_bgr,
@@ -125,15 +139,32 @@ def main():
     parser.add_argument('--decoder', type=str, default='onnx', choices=['rknn', 'onnx'])
     parser.add_argument('--memory_encoder', type=str, default='onnx', choices=['rknn', 'onnx'])
     parser.add_argument('--device', type=str, default='cpu')
-    parser.add_argument('--set_point_frame', type=int, default=10)
-    parser.add_argument('--include_point', type=str, default='966,271')
-    parser.add_argument('--reset_frame', type=int, default=240)
+    parser.add_argument('--set_point_frames', type=str, default='10',
+                        help='用逗号分隔的帧号列表，例如: 10,50')
+    parser.add_argument('--include_points', type=str, default='966,271',
+                        help='用分号分隔多个坐标，单个为x,y，例如: 966,271;500,300')
+    parser.add_argument('--reset_frames', type=str, default='240',
+                        help='用逗号分隔的重置帧号列表，例如: 240,480')
     parser.add_argument('--no_save_vis', action='store_true', help='不保存可视化帧')
     parser.add_argument('--no_show', action='store_true', help='不弹出窗口显示实时可视化')
 
     args = parser.parse_args()
 
-    include_point = tuple(map(int, args.include_point.split(',')))
+    def parse_int_list(s: str) -> List[int]:
+        return [int(x) for x in s.split(',') if x.strip() != '']
+
+    def parse_point_list(s: str) -> List[Tuple[int, int]]:
+        pts = []
+        for chunk in s.split(';'):
+            if chunk.strip() == '':
+                continue
+            x_str, y_str = chunk.split(',')
+            pts.append((int(x_str), int(y_str)))
+        return pts
+
+    set_point_frames = parse_int_list(args.set_point_frames)
+    include_points = parse_point_list(args.include_points)
+    reset_frames = parse_int_list(args.reset_frames)
 
     video_name = os.path.splitext(os.path.basename(str(args.source)))[0]
     output_dir = os.path.join(args.output, video_name)
@@ -147,9 +178,9 @@ def main():
         decoder=args.decoder,
         memory_encoder=args.memory_encoder,
         device=args.device,
-        set_point_frame=args.set_point_frame,
-        include_point=include_point,
-        reset_frame=args.reset_frame,
+        set_point_frames=set_point_frames,
+        include_points=include_points,
+        reset_frames=reset_frames,
         save_visualization=not args.no_save_vis,
         show_window=not args.no_show,
     )
